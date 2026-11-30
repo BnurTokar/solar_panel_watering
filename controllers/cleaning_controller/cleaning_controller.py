@@ -6,7 +6,8 @@
 4. Suyu kapat ve aynı konumda havada bekle.
 """
 
-from math import cos, hypot, isfinite, sin
+import json
+import sys
 
 from controller import Supervisor
 
@@ -195,5 +196,35 @@ def run_robot(robot):
             previous_phase = phase
 
 
+def listen_at_dock(robot):
+    step_ms = int(robot.getBasicTimeStep())
+    receiver = robot.getDevice("cleaning_jobs_rx")
+    receiver.enable(step_ms)
+    drone = robot.getSelf()
+    position = drone.getField("translation")
+    home = list(position.getSFVec3f())
+    print("[CLEANING] İstasyonda liste bekleniyor.", flush=True)
+    while robot.step(step_ms) != -1:
+        position.setSFVec3f(home)
+        drone.resetPhysics()
+        while receiver.getQueueLength():
+            try:
+                report = json.loads(receiver.getString())
+                if isinstance(report, dict) and report.get("type") == "inspection_complete":
+                    panels = report.get("dirty_panels")
+                    if isinstance(panels, list) and all(
+                        type(i) is int and 1 <= i <= 28 for i in panels
+                    ):
+                        print(f"[CLEANING] Liste alındı: {panels}", flush=True)
+            except (UnicodeError, ValueError):
+                print("[CLEANING] Geçersiz mesaj.")
+            finally:
+                receiver.nextPacket()
+
+
 if __name__ == "__main__":
-    run_robot(Supervisor())
+    robot = Supervisor()
+    if "--listen-only" in sys.argv:
+        listen_at_dock(robot)
+    else:
+        run_robot(robot)

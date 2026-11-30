@@ -1,12 +1,31 @@
 """Webots Supervisor controller for a single 28-panel inspection round."""
-
+print("NEW INSPECTION CONTROLLER:", __file__, flush=True)
 from math import dist
+import json
+import sys
+from pathlib import Path
+from PIL import Image
+
+PROJECT_DIR = Path(__file__).resolve().parents[2]
+
+sys.path.insert(
+    0, str(PROJECT_DIR / "machine_learning")
+)
+
+from predict import predict_image
+print("CNN + HSV model loaded successfully.")
+
 from controller import Supervisor
+
+
 
 robot = Supervisor()
 step_ms = int(robot.getBasicTimeStep())
 camera = robot.getDevice("camera")
 camera.enable(step_ms)
+emitter = robot.getDevice("cleaning_jobs_tx")
+if emitter is None:
+    raise RuntimeError("field.wbt: inspection_drone üzerinde cleaning_jobs_tx Emitter bulunamadı.")
 
 drone = robot.getSelf()
 position = drone.getField("translation")
@@ -62,6 +81,7 @@ move_to(home_hover, 4.0)
 hold_at(home_hover, 3.0)
 
 panel_id = 0
+dirty_panels = []
 for x, y_values in rows:
     for y in y_values:
         panel_id += 1
@@ -79,13 +99,36 @@ for x, y_values in rows:
             frame = camera.getImage()
                         
         print(f"{name}: frame captured.")
-        # TODO: Classify frame here and record name if the panel is dirty.
+        # Convert Webots camera frame from BGRA to RGB
+        image = Image.frombytes(
+            "RGB",
+            (camera.getWidth(), camera.getHeight()),
+            frame,
+            "raw",
+            "BGRX"
+        )
+
+        # CNN + HSV prediction
+        label, confidence = predict_image(image)
+
+        print(f"{name}: {label} | Confidence: {confidence:.2%}")
+
+        # Record dirty panels
+        if label == "Dirty":
+            dirty_panels.append(name)
+        
 
 print("All 28 panels inspected. Returning to base.")
 cruise_to(home_hover)
 move_to(home, 4.0)
 print("Landing complete.")
-# TODO: Send the recorded dirty panel names to cleaning_drone here.
+print("Dirty panels:", dirty_panels)
+
+# The cleaning controller expects integer IDs, while our log uses panel names.
+panel_ids = [int(name.split("_")[1]) for name in dirty_panels]
+report = {"type": "inspection_complete", "dirty_panels": panel_ids}
+emitter.send(json.dumps(report).encode("utf-8"))
+print(f"[INSPECTION] Liste gönderildi: {panel_ids}", flush=True)
 
 while True:
     step_at(home)

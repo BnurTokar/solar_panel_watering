@@ -16,8 +16,8 @@ EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/project
 WorldInfo {
 }
 Viewpoint {
-  orientation 0.3181289381105205 0.5607839320735 -0.7644052330177081 1.2768992655330396
-  position -12.476235687215874 -0.957150255635576 9.700243310673892
+  orientation 0.21150012641451996 0.7413771677508063 -0.636888994774156 0.8422581151013063
+  position -13.629136009275655 -2.448143598496068 9.606982402695978
 }
 TexturedBackground {
 }
@@ -91,10 +91,16 @@ DEF cleaning_dock Solid {
   }
 }
 DEF inspection_drone Mavic2Pro {
-  translation -6.82 -6.18 2.905
+  translation -6.82 -6.18 2.9
   name "Inspection Drone"
   controller "inspection_controller"
   supervisor TRUE
+  bodySlot [
+    Emitter {
+      name "cleaning_jobs_tx"
+      channel 11
+    }
+  ]
   cameraSlot [
     Camera {
       translation 0 0 -0.1
@@ -107,9 +113,16 @@ DEF inspection_drone Mavic2Pro {
 DEF cleaning_drone Mavic2Pro {
   translation -8.628207840121707 -6.294685494405936 2.9107309220885687
   name "Cleaning Drone"
-  controller "<none>"
+  controller "cleaning_controller"
+  controllerArgs [
+    "--listen-only"
+  ]
   supervisor TRUE
   bodySlot [
+    Receiver {
+      name "cleaning_jobs_rx"
+      channel 11
+    }
     DEF Water_Spray Pose {
       translation 0 0 -0.58
       children [
