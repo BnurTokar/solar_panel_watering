@@ -69,162 +69,139 @@ def find_water_transparency(robot):
 
 
 def run_robot(robot):
-    time_step = int(robot.getBasicTimeStep())
+    step_ms = int(robot.getBasicTimeStep())
 
-    # Animasyon ayarları
-    takeoff_duration = 4.0
-    transit_duration = 8.0
-    settle_duration = 5.0
-    spray_duration = 5.0
-    return_duration = 8.0
-    landing_duration = 4.0
+    # Inspection controller ile aynı panel sırası ve dünya koordinatları.
+    rows = [
+        (0.41, [-0.02, 3.03, 5.93, 8.62, 11.4, 14.5, 17.3]),
+        (-3.97, [0, 3.11, 6.02, 8.72, 11.3, 14.2, 16.9]),
+        (-7.0, [0, 3.11, 6.02, 8.72, 11.3, 14.2, 16.9]),
+        (-10.5, [0, 3.11, 6.02, 8.72, 11.3, 14.2, 16.9]),
+    ]
+    panel_positions = [(x, y) for x, y_values in rows for y in y_values]
 
-    # Drone modeli
+    # Önceki tek panel testindeki dünya yüksekliği ve süreler.
+    wash_z = 5.74
+    takeoff_seconds = 4.0
+    transit_seconds = 8.0
+    settle_seconds = 5.0
+    spray_seconds = 5.0
+    return_seconds = 8.0
+    landing_seconds = 4.0
+
     drone = robot.getSelf()
     position = drone.getField("translation")
     rotation = drone.getField("rotation")
+    home = list(position.getSFVec3f())
+    above_home = [home[0], home[1], wash_z]
 
-    home = position.getSFVec3f()
+    water = find_water_transparency(robot)
+    water.setSFFloat(1.0)
 
-    # Panel üzerindeki animasyon konumu
-    panel_position = [0.41, -0.02, 5.74]
-    takeoff_position = [home[0], home[1], 5.74]
-
-    # Su animasyonu
-    water_transparency = find_water_transparency(robot)
-    water_transparency.setSFFloat(1.0)
-
-    # Kir objesi
-    dirt = robot.getFromDef("DIRT_1")
-
-    if dirt is None:
-        raise RuntimeError("DIRT_1 bulunamadı.")
-
-    dirt_position = dirt.getField("translation")
-    initial_dirt_position = dirt_position.getSFVec3f()
-
-    start_time = robot.getTime()
-    cleaned = False
-    previous_phase = None
-
-    def interpolate(a, b, progress):
-        progress = clamp(progress, 0.0, 1.0)
-        return [
-            a[i] + (b[i] - a[i]) * progress
-            for i in range(3)
-        ]
-
-    while robot.step(time_step) != -1:
-        elapsed = robot.getTime() - start_time
-
-        if elapsed < takeoff_duration:
-            phase = "KALKIS"
-            p = interpolate(
-                home,
-                takeoff_position,
-                elapsed / takeoff_duration
-            )
-
-        elif elapsed < takeoff_duration + transit_duration:
-            phase = "PANELE_GECIS"
-
-            progress = (
-                elapsed - takeoff_duration
-            ) / transit_duration
-
-            p = interpolate(
-                takeoff_position,
-                panel_position,
-                progress
-            )
-
-        else:
-            p = panel_position
-
-            spray_start = (
-                takeoff_duration
-                + transit_duration
-                + settle_duration
-            )
-
-            spray_end = spray_start + spray_duration
-
-            if elapsed < spray_start:
-                phase = "PANELDE_BEKLEME"
-
-            elif elapsed < spray_end:
-                phase = "SULAMA"
-
-            elif elapsed < spray_end + return_duration:
-                phase = "ISTASYONA_DONUS"
-            
-                progress = (elapsed - spray_end) / return_duration
-                p = interpolate(panel_position, takeoff_position, progress)
-            
-            elif elapsed < spray_end + return_duration + landing_duration:
-                phase = "INIS"
-            
-                progress = (
-                    elapsed - spray_end - return_duration
-                ) / landing_duration
-            
-                p = interpolate(takeoff_position, home, progress)
-            
-            else:
-                phase = "ISTASYONDA"
-                p = home
-
-        # Webots görsel konum animasyonu
-        position.setSFVec3f(p)
-        rotation.setSFRotation([0, 0, 1, 0])
-        drone.resetPhysics()
-
-        if phase == "SULAMA":
-            water_transparency.setSFFloat(0.35)
-        else:
-            water_transparency.setSFFloat(1.0)
-
-        if phase == "ISTASYONA_DONUS" and not cleaned:
-            x, y, z = initial_dirt_position
-            dirt_position.setSFVec3f([x, y, z - 5.0])
-            cleaned = True
-
-            print("DIRT_1 temizlendi.")
-
-        if phase != previous_phase:
-            print(f"t={elapsed:.2f}s | {phase}")
-            previous_phase = phase
-
-
-def listen_at_dock(robot):
-    step_ms = int(robot.getBasicTimeStep())
     receiver = robot.getDevice("cleaning_jobs_rx")
     receiver.enable(step_ms)
-    drone = robot.getSelf()
-    position = drone.getField("translation")
-    home = list(position.getSFVec3f())
-    print("[CLEANING] İstasyonda liste bekleniyor.", flush=True)
-    while robot.step(step_ms) != -1:
-        position.setSFVec3f(home)
+
+    def step_at(point):
+        position.setSFVec3f(point)
+        rotation.setSFRotation([0, 0, 1, 0])
         drone.resetPhysics()
-        while receiver.getQueueLength():
+        if robot.step(step_ms) == -1:
+            raise SystemExit
+
+    def move_to(target, seconds):
+        start = list(position.getSFVec3f())
+        start_time = robot.getTime()
+
+        while True:
+            progress = min((robot.getTime() - start_time) / seconds, 1.0)
+            point = [
+                a + (b - a) * progress
+                for a, b in zip(start, target)
+            ]
+            step_at(point)
+            if progress >= 1.0:
+                return
+
+    def hold_at(point, seconds):
+        end_time = robot.getTime() + seconds
+        while robot.getTime() < end_time:
+            step_at(point)
+
+    def wash_panel(panel_id):
+        x, y = panel_positions[panel_id - 1]
+        target = [x, y, wash_z]
+
+        print(f"[CLEANING] Panel {panel_id:02d} konumuna gidiliyor.", flush=True)
+        move_to(target, transit_seconds)
+        hold_at(target, settle_seconds)
+
+        print(f"[CLEANING] Panel {panel_id:02d}: SU AÇIK.", flush=True)
+        water.setSFFloat(0.35)
+        hold_at(target, spray_seconds)
+        water.setSFFloat(1.0)
+
+        dirt = robot.getFromDef(f"DIRT_{panel_id}")
+        if dirt is None:
+            print(
+                f"[CLEANING] Panel {panel_id:02d} yıkandı, "
+                f"ancak sahnede DIRT_{panel_id} bulunamadı.",
+                flush=True,
+            )
+            return
+
+        # field.wbt içindeki DIRT düğümleri dünya koordinatlarında.
+        # Aynı panel yeniden yıkanırsa kiri tekrar tekrar aşağı kaydırma.
+        dirt_position = dirt.getField("translation")
+        dirt_x, dirt_y, dirt_z = dirt_position.getSFVec3f()
+        hidden_z = 3.74 - 5.0
+        dirt_position.setSFVec3f([dirt_x, dirt_y, min(dirt_z, hidden_z)])
+
+        print(f"[CLEANING] Panel {panel_id:02d} temizlendi. SU KAPALI.", flush=True)
+
+    print("[CLEANING] İstasyonda kirli panel listesi bekleniyor.", flush=True)
+
+    while True:
+        step_at(home)
+
+        while receiver.getQueueLength() > 0:
             try:
                 report = json.loads(receiver.getString())
-                if isinstance(report, dict) and report.get("type") == "inspection_complete":
-                    panels = report.get("dirty_panels")
-                    if isinstance(panels, list) and all(
-                        type(i) is int and 1 <= i <= 28 for i in panels
-                    ):
-                        print(f"[CLEANING] Liste alındı: {panels}", flush=True)
             except (UnicodeError, ValueError):
-                print("[CLEANING] Geçersiz mesaj.")
+                print("[CLEANING] Geçersiz mesaj atlandı.", flush=True)
+                continue
             finally:
                 receiver.nextPacket()
 
+            if not isinstance(report, dict) or report.get("type") != "inspection_complete":
+                continue
+
+            panel_ids = report.get("dirty_panels")
+            if not isinstance(panel_ids, list) or not all(
+                type(i) is int and 1 <= i <= len(panel_positions)
+                for i in panel_ids
+            ):
+                print("[CLEANING] Geçersiz panel listesi. Görev başlatılmadı.", flush=True)
+                continue
+
+            # Sırayı koru. Bir panel iki kez bildirilirse bir kez yıka.
+            panel_ids = list(dict.fromkeys(panel_ids))
+            print(f"[CLEANING] Liste alındı: {panel_ids}", flush=True)
+
+            if not panel_ids:
+                print("[CLEANING] Kirli panel yok. Drone istasyonda.", flush=True)
+                continue
+
+            print(f"[CLEANING] Kalkış. Yıkanacak panel sayısı: {len(panel_ids)}", flush=True)
+            move_to(above_home, takeoff_seconds)
+
+            for panel_id in panel_ids:
+                wash_panel(panel_id)
+
+            print("[CLEANING] Son panel tamamlandı. Üsse dönülüyor.", flush=True)
+            move_to(above_home, return_seconds)
+            move_to(home, landing_seconds)
+            print("[CLEANING] İniş tamamlandı. Drone istasyonda.", flush=True)
+
 
 if __name__ == "__main__":
-    robot = Supervisor()
-    if "--listen-only" in sys.argv:
-        listen_at_dock(robot)
-    else:
-        run_robot(robot)
+    run_robot(Supervisor())
